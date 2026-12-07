@@ -39,11 +39,28 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
   const report = {
     summary: "Only the packaging is visibly damaged.",
     productMatch: "consistent",
+    productMatchReason: "The mug is blue ceramic as described.",
     damage: "packaging_only",
+    damageReason: "The box has a crushed corner, and the visible mug surfaces appear intact.",
     photos: [
-      { id: "P2", observation: "The mug appears intact." },
-      { id: "P1", observation: "The cardboard box has a crushed corner." },
+      {
+        id: "P2",
+        observation: "The mug is shown from the side.",
+        matchingFeatures: ["Blue glazed ceramic"],
+        conflictingFeatures: [],
+        damageFindings: [],
+        limitations: ["The base of the mug is outside the frame."],
+      },
+      {
+        id: "P1",
+        observation: "An exterior view of the cardboard shipping box.",
+        matchingFeatures: [],
+        conflictingFeatures: [],
+        damageFindings: [{ target: "packaging", location: "Upper corner", observation: "The cardboard is crushed." }],
+        limitations: ["The box obscures the product."],
+      },
     ],
+    suggestedPhotos: ["Photograph the base of the mug."],
   };
   let nextReport = report;
   const provider = t.mock.method(globalThis, "fetch", async () => Response.json({
@@ -58,13 +75,19 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
   assert.equal(url, "https://api.openai.com/v1/responses");
   const payload = JSON.parse(init.body);
   assert.equal(payload.store, false);
-  const content = payload.input[0].content;
+  const content = payload.input.find(({ role }) => role === "user").content;
   assert.deepEqual(content.filter(({ type }) => type === "input_text").map(({ text }) => text), [
     "Claimed product: Blue ceramic mug", "Photo ID: P1", "Photo ID: P2",
   ]);
   assert.equal(content.filter(({ type }) => type === "input_image").length, 2);
 
-  nextReport = { ...report, photos: [{ id: "P3", observation: "Unknown photo." }, report.photos[1]] };
+  nextReport = { ...report, photos: [{ ...report.photos[0], id: "P3" }, report.photos[1]] };
+  assert.equal((await POST(upload([png(), png()]))).status, 502);
+
+  nextReport = { ...report, photos: [report.photos[0], {
+    ...report.photos[1],
+    damageFindings: [{ target: "unknown", location: "Upper corner", observation: "The cardboard is crushed." }],
+  }] };
   assert.equal((await POST(upload([png(), png()]))).status, 502);
 });
 
