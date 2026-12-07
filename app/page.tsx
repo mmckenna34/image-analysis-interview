@@ -21,8 +21,8 @@ const damageLabels = {
 const sampleDescription = "White ceramic dinner plate";
 
 async function loadSamplePhoto() {
-  const response = await fetch("/sample-plate.jpg");
-  if (!response.ok) throw new Error("The sample photo could not be loaded. Try again.");
+  const response = await fetch("/sample-plate.jpg").catch(() => null);
+  if (!response?.ok) throw new Error("The sample photo could not be loaded. Try again.");
   return [new File([await response.blob()], "sample-plate.jpg", { type: "image/jpeg" })];
 }
 
@@ -112,12 +112,14 @@ export default function ReviewPage() {
       const form = new FormData();
       form.set("description", claim);
       photos.forEach((file) => form.append("images", file));
-      const response = await fetch("/api/v1/analysis", { method: "POST", body: form });
+      const response = await fetch("/api/v1/analysis", { method: "POST", body: form }).catch(() => null);
+      if (!response) throw new Error("Could not reach the app. Check your connection and try again.");
       if (!response.ok) {
-        const body = await response.json().catch(() => null) as { error?: string } | null;
-        throw new Error(body?.error || (response.status === 413
-          ? "The upload is too large. Choose smaller photos."
-          : "Analysis could not be completed. Try again."));
+        const body = await response.json().catch(() => null) as { error?: unknown } | null;
+        if (typeof body?.error === "string" && body.error) throw new Error(body.error);
+        if (response.status === 413) throw new Error("The upload is too large. Choose smaller photos.");
+        if (response.status === 504) throw new Error("Analysis timed out. Try again, or submit fewer photos.");
+        throw new Error("The app could not complete analysis. Contact the demo owner if the issue persists.");
       }
       setReport(await response.json());
     } catch (error) {

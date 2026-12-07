@@ -23,7 +23,10 @@ try {
     signal: AbortSignal.timeout(60_000),
   });
   const report = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${report?.error ?? response.statusText}`);
+  if (!response.ok) {
+    const code = report?.code ? ` ${report.code}` : "";
+    throw new Error(`HTTP ${response.status}${code}: ${report?.error ?? response.statusText}`);
+  }
   if (
     !report?.summary || !report.productMatchReason || !report.damageReason ||
     !Array.isArray(report.suggestedPhotos) || report.photos?.length !== photos.length ||

@@ -82,7 +82,9 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
   assert.equal(content.filter(({ type }) => type === "input_image").length, 2);
 
   nextReport = { ...report, photos: [{ ...report.photos[0], id: "P3" }, report.photos[1]] };
-  assert.equal((await POST(upload([png(), png()]))).status, 502);
+  const invalidReport = await POST(upload([png(), png()]));
+  assert.equal(invalidReport.status, 502);
+  assert.equal((await invalidReport.json()).code, "INVALID_PROVIDER_REPORT");
 
   nextReport = { ...report, photos: [report.photos[0], {
     ...report.photos[1],
@@ -99,5 +101,46 @@ test("reports a missing key without returning a sample as a live result", async 
   });
   const response = await POST(upload([png()]));
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /OpenAI API key/);
+  const body = await response.json();
+  assert.match(body.error, /OpenAI API key/);
+  assert.equal(body.code, "PROVIDER_KEY_MISSING");
+  assert.equal(body.retryable, false);
+});
+
+test("distinguishes operator fixes from retryable provider errors without exposing provider messages", async (t) => {
+  const originalKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-placeholder";
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = originalKey;
+  });
+  let providerResponse;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (providerResponse === "timeout") throw new DOMException("Timeout", "TimeoutError");
+    return providerResponse;
+  });
+
+  const cases = [
+    [401, "invalid_api_key", 503, "PROVIDER_AUTH_FAILED", false, /update the key/],
+    [403, null, 503, "PROVIDER_ACCESS_FAILED", false, /project permissions/],
+    [404, "model_not_found", 503, "PROVIDER_ACCESS_FAILED", false, /model access/],
+    [429, "insufficient_quota", 503, "PROVIDER_QUOTA_EXCEEDED", false, /billing or usage limit/],
+    [429, "credit_balance_exhausted", 503, "PROVIDER_QUOTA_EXCEEDED", false, /billing or usage limit/],
+    [429, "rate_limit_exceeded", 429, "PROVIDER_RATE_LIMITED", true, /wait a moment/i],
+    [503, "server_is_overloaded", 503, "PROVIDER_UNAVAILABLE", true, /try again shortly/i],
+    ["timeout", null, 504, "ANALYSIS_TIMEOUT", true, /timed out/],
+  ];
+  for (const [upstreamStatus, providerCode, status, code, retryable, message] of cases) {
+    providerResponse = upstreamStatus === "timeout" ? "timeout" : Response.json({
+      error: { code: providerCode, message: "private provider details" },
+    }, { status: upstreamStatus });
+    const response = await POST(upload([png()]));
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const body = await response.json();
+    assert.equal(body.code, code);
+    assert.equal(body.retryable, retryable);
+    assert.match(body.error, message);
+    assert.doesNotMatch(body.error, /private provider details/);
+  }
 });

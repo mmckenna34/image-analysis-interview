@@ -49,10 +49,52 @@ type Photo = { id: string; url: string };
 
 class RequestError extends Error {
   status: number;
+  code: string;
+  retryable: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code = "INVALID_UPLOAD", retryable = false) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+const quotaCodes = new Set([
+  "insufficient_quota",
+  "credit_balance_exhausted",
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "api_key_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+]);
+
+async function providerError(response: Response): Promise<RequestError> {
+  const { status } = response;
+  console.error("OpenAI request failed", status, response.headers.get("x-request-id"));
+
+  switch (status) {
+    case 401:
+      return new RequestError(503, "OpenAI rejected the server's API key. The demo owner needs to update the key before analysis can run.", "PROVIDER_AUTH_FAILED");
+    case 403:
+    case 404:
+      return new RequestError(503, "The demo owner needs to check the server's OpenAI project permissions and model access.", "PROVIDER_ACCESS_FAILED");
+    case 429: {
+      const body = await response.json().catch(() => null) as { error?: { code?: string; type?: string } } | null;
+      const detail = body?.error;
+      if (quotaCodes.has(detail?.code ?? "") || quotaCodes.has(detail?.type ?? "")) {
+        return new RequestError(503, "The OpenAI project reached a billing or usage limit. The demo owner needs to check the project's limits.", "PROVIDER_QUOTA_EXCEEDED");
+      }
+      return new RequestError(429, "Too many analysis requests. Wait a moment and try again.", "PROVIDER_RATE_LIMITED", true);
+    }
+    case 408:
+    case 504:
+      return new RequestError(504, "Analysis timed out. Try again, or submit fewer photos.", "ANALYSIS_TIMEOUT", true);
+    default:
+      if (status >= 500) {
+        return new RequestError(503, "The analysis service is temporarily unavailable. Try again shortly.", "PROVIDER_UNAVAILABLE", true);
+      }
+      return new RequestError(502, "OpenAI rejected the analysis request. Contact the demo owner if the issue persists.", "PROVIDER_REQUEST_REJECTED");
   }
 }
 
@@ -135,24 +177,24 @@ async function requestReport(description: string, photos: Photo[], apiKey: strin
     if (error instanceof Error && error.name === "TimeoutError") throw error;
     const cause = error instanceof Error ? error.cause as { code?: string } | undefined : undefined;
     console.error("OpenAI connection failed", cause?.code ?? "unknown");
-    throw new RequestError(502, "The server could not connect to the analysis provider.");
+    throw new RequestError(503, "The server could not reach the analysis service. Try again shortly.", "PROVIDER_UNREACHABLE", true);
   });
 
-  if (!response.ok) {
-    console.error("OpenAI request failed", response.status, response.headers.get("x-request-id"));
-    const message = response.status === 429
-      ? "The analysis provider is at its rate or quota limit. Try again shortly."
-      : "The analysis provider could not complete this request. Try again.";
-    throw new RequestError(502, message);
-  }
+  if (!response.ok) throw await providerError(response);
 
   type OutputItem = { content?: { type: string; text?: string }[] };
-  const result = await response.json() as { status: string; output?: OutputItem[] };
-  if (result.status !== "completed") throw new Error("Incomplete analysis");
-  const output = result.output?.flatMap((item) => item.content ?? [])
-    .find((item) => item.type === "output_text" && typeof item.text === "string");
-  if (!output?.text) throw new Error("No analysis text");
-  return validateReport(JSON.parse(output.text), photos);
+  try {
+    const result = await response.json() as { status: string; output?: OutputItem[] };
+    if (result.status !== "completed") throw new Error("Incomplete analysis");
+    const output = result.output?.flatMap((item) => item.content ?? [])
+      .find((item) => item.type === "output_text" && typeof item.text === "string");
+    if (!output?.text) throw new Error("No analysis text");
+    return validateReport(JSON.parse(output.text), photos);
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") throw error;
+    console.error("OpenAI returned an unusable report", response.headers.get("x-request-id"));
+    throw new RequestError(502, "Analysis did not return a usable report. Try again with clear photos.", "INVALID_PROVIDER_REPORT", true);
+  }
 }
 
 export async function analyzeUpload(request: Request): Promise<Response> {
@@ -179,17 +221,22 @@ export async function analyzeUpload(request: Request): Promise<Response> {
     }
     const photos = await Promise.all(files.map(readPhoto));
     const apiKey = process.env.OPENAI_API_KEY?.trim();
-    if (!apiKey) throw new RequestError(503, "Live analysis is unavailable. The server needs an OpenAI API key.");
+    if (!apiKey) {
+      throw new RequestError(503, "Live analysis is unavailable. The server needs an OpenAI API key.", "PROVIDER_KEY_MISSING");
+    }
     const report = await requestReport(description.trim(), photos, apiKey);
     return Response.json(report, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    let failure: RequestError;
     if (error instanceof RequestError) {
-      return Response.json({ error: error.message }, { status: error.status });
+      failure = error;
+    } else if (error instanceof Error && error.name === "TimeoutError") {
+      failure = new RequestError(504, "Analysis timed out. Try again, or submit fewer photos.", "ANALYSIS_TIMEOUT", true);
+    } else {
+      console.error("Analysis failed", error instanceof Error ? error.name : "Unknown error");
+      failure = new RequestError(500, "The app could not complete analysis. Contact the demo owner if the issue persists.", "INTERNAL_ERROR");
     }
-    if (error instanceof Error && error.name === "TimeoutError") {
-      return Response.json({ error: "Analysis timed out. Try again with fewer photos." }, { status: 504 });
-    }
-    console.error("Analysis failed", error instanceof Error ? error.name : "Unknown error");
-    return Response.json({ error: "Analysis could not be completed. Try again." }, { status: 502 });
+    const { message, code, retryable, status } = failure;
+    return Response.json({ error: message, code, retryable }, { status, headers: { "Cache-Control": "no-store" } });
   }
 }
