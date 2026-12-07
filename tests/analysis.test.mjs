@@ -40,8 +40,10 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
     summary: "Only the packaging is visibly damaged.",
     productMatch: "consistent",
     productMatchReason: "The mug is blue ceramic as described.",
+    productMatchScore: 95,
     damage: "packaging_only",
     damageReason: "The box has a crushed corner, and the visible mug surfaces appear intact.",
+    productDamageScore: 5,
     photos: [
       {
         id: "P2",
@@ -69,7 +71,7 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
   }));
   const response = await POST(upload([png("same.png"), png("same.png")]));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), report);
+  assert.deepEqual(await response.json(), { ...report, claimSupportScore: 5 });
 
   const [url, init] = provider.mock.calls[0].arguments;
   assert.equal(url, "https://api.openai.com/v1/responses");
@@ -91,6 +93,18 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
     damageFindings: [{ target: "unknown", location: "Upper corner", observation: "The cardboard is crushed." }],
   }] };
   assert.equal((await POST(upload([png(), png()]))).status, 502);
+
+  for (const score of [-1, 42.5, 101, undefined]) {
+    nextReport = { ...report, productMatchScore: score };
+    assert.equal((await POST(upload([png(), png()]))).status, 502);
+  }
+
+  for (const [productMatchScore, productDamageScore] of [[0, 100], [100, 100]]) {
+    nextReport = { ...report, productMatchScore, productDamageScore };
+    const boundaryReport = await POST(upload([png(), png()]));
+    assert.equal(boundaryReport.status, 200);
+    assert.equal((await boundaryReport.json()).claimSupportScore, productMatchScore);
+  }
 });
 
 test("reports a missing key without returning a sample as a live result", async (t) => {

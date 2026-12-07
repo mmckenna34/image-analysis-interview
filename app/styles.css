@@ -46,6 +46,8 @@ input::file-selector-button { margin-right: 8px; border: 0; border-radius: 6px; 
 dt { color: #486355; font-size: .8rem; }
 dd { margin: 2px 0 0; }
 dd p { margin: 6px 0 0; font-size: .9rem; }
+.findings .claim-support { grid-column: 1 / -1; }
+.score { display: block; font-size: 1.3rem; font-variant-numeric: tabular-nums; }
 .evidence { display: grid; margin: 15px 0 0; border: 1px solid #dbe5df; border-radius: 12px; overflow: hidden; }
 .evidence img, .photo-report img { display: block; width: 100%; height: min(48vw, 370px); min-height: 160px; object-fit: contain; background: #eff4f1; }
 figcaption { display: grid; gap: 4px; padding: 12px; }

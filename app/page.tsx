@@ -186,11 +186,26 @@ export default function ReviewPage() {
               <dl className="findings">
                 <div>
                   <dt>Product match</dt>
-                  <dd><strong>{matchLabels[report.productMatch]}</strong><p>{report.productMatchReason}</p></dd>
+                  <dd>
+                    <strong className="score">{report.productMatchScore}/100</strong>
+                    <strong>{matchLabels[report.productMatch]}</strong>
+                    <p>{report.productMatchReason}</p>
+                  </dd>
                 </div>
                 <div>
-                  <dt>Visible damage</dt>
-                  <dd><strong>{damageLabels[report.damage]}</strong><p>{report.damageReason}</p></dd>
+                  <dt>Visible product damage</dt>
+                  <dd>
+                    <strong className="score">{report.productDamageScore}/100</strong>
+                    <strong>{damageLabels[report.damage]}</strong>
+                    <p>{report.damageReason}</p>
+                  </dd>
+                </div>
+                <div className="claim-support">
+                  <dt>Claim photo support</dt>
+                  <dd>
+                    <strong className="score">{report.claimSupportScore}/100</strong>
+                    <p>How strongly the photos show both the claimed product and damage to it. Uses the lower of the two scores above.</p>
+                  </dd>
                 </div>
               </dl>
               <div className="photo-reports">

@@ -24,6 +24,8 @@ npm run smoke -- http://localhost:3000 "Blue ceramic mug" /path/to/photo.jpg
 
 The API returns an overall summary, product-match and damage verdicts with explanations, per-photo evidence, and suggested follow-up views. Each photo includes an observation, matching and conflicting features, visible damage findings with a target and location, and limitations. Lists are empty when no entries apply. The app assigns photo IDs `P1` through `P3` based on upload order and shows the full report under **View API response (JSON)**. The combined file limit is 4 MB.
 
+The report and API JSON include three whole-number scores from 0 to 100. **Product match** measures how strongly the pictured item matches the description. **Visible product damage** measures how strongly the photos show damage to the pictured item. For both scores, 50 means the evidence is inconclusive. **Claim photo support** uses the lower of the two scores because the photos need to support both parts of the claim.
+
 ## Interview plan and checkpoints
 
 1. **Live vertical slice.** Verified the expanded report and JSON in the browser. The synthetic plate returned **Consistent** and **Product damage** with a missing section of rim and a crack. Describing the same photo as a blue ceramic mug returned **Inconsistent** with separate color and shape conflicts. Automated tests pass for bad uploads, duplicate filenames, packaging-only findings, and invalid provider output. The checkpoint tag is pending.

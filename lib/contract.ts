@@ -9,8 +9,11 @@ export type Report = {
   summary: string;
   productMatch: Match;
   productMatchReason: string;
+  productMatchScore: number;
   damage: Damage;
   damageReason: string;
+  productDamageScore: number;
+  claimSupportScore: number;
   photos: PhotoReport[];
   suggestedPhotos: string[];
 };
