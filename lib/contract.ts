@@ -5,6 +5,21 @@ export const MAX_DESCRIPTION = 300;
 export type Match = "consistent" | "uncertain" | "inconsistent";
 export type Damage = "product_damage" | "packaging_only" | "not_visible" | "unclear";
 
+export type WebMatch = {
+  kind: "full" | "partial" | "visually_similar";
+  imageUrl: string;
+  sourceUrl: string;
+  confidence: number;
+  flagged: boolean;
+};
+
+export type ReverseImageSearch = {
+  status: "complete" | "partial" | "unavailable";
+  score: number | null;
+  explanation: string;
+  photos: { id: string; checked: boolean; matches: WebMatch[] }[];
+};
+
 export type Report = {
   summary: string;
   productMatch: Match;
@@ -14,6 +29,7 @@ export type Report = {
   damageReason: string;
   productDamageScore: number;
   claimSupportScore: number;
+  reverseImageSearch: ReverseImageSearch;
   photos: PhotoReport[];
   suggestedPhotos: string[];
 };

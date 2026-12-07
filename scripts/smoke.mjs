@@ -31,7 +31,8 @@ try {
     !report?.summary || !report.productMatchReason || !report.damageReason ||
     ![report.productMatchScore, report.productDamageScore, report.claimSupportScore].every((score) =>
       Number.isInteger(score) && score >= 0 && score <= 100
-    ) || report.claimSupportScore !== Math.min(report.productMatchScore, report.productDamageScore) ||
+    ) || !report.reverseImageSearch || !["complete", "partial", "unavailable"].includes(report.reverseImageSearch.status) ||
+    report.claimSupportScore !== Math.min(report.productMatchScore, report.productDamageScore, report.reverseImageSearch.score ?? 100) ||
     !Array.isArray(report.suggestedPhotos) || report.photos?.length !== photos.length ||
     !photos.every((_, index) => report.photos.some((photo) =>
       photo.id === `P${index + 1}` && photo.observation &&

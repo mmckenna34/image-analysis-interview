@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { POST } from "../app/api/v1/analysis/route.ts";
 
+test.beforeEach((t) => {
+  for (const name of ["GOOGLE_API_KEY", "google_api_key"]) {
+    const value = process.env[name];
+    delete process.env[name];
+    t.after(() => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    });
+  }
+});
+
 const image = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW9sAAAAASUVORK5CYII=",
   "base64",
@@ -65,13 +76,17 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
     suggestedPhotos: ["Photograph the base of the mug."],
   };
   let nextReport = report;
-  const provider = t.mock.method(globalThis, "fetch", async () => Response.json({
-    status: "completed",
-    output: [{ content: [{ type: "output_text", text: JSON.stringify(nextReport) }] }],
-  }));
+  let searchResponse;
+  const provider = t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "https://vision.googleapis.com/v1/images:annotate") return Response.json(searchResponse);
+    return Response.json({ status: "completed", output: [{ content: [{ type: "output_text", text: JSON.stringify(nextReport) }] }] });
+  });
   const response = await POST(upload([png("same.png"), png("same.png")]));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ...report, claimSupportScore: 5 });
+  const { reverseImageSearch: unavailable, ...visualReport } = await response.json();
+  assert.deepEqual(visualReport, { ...report, claimSupportScore: 5 });
+  assert.equal(unavailable.status, "unavailable");
+  assert.equal(unavailable.score, null);
 
   const [url, init] = provider.mock.calls[0].arguments;
   assert.equal(url, "https://api.openai.com/v1/responses");
@@ -105,6 +120,44 @@ test("sends both photos with distinct IDs and rejects invented evidence referenc
     assert.equal(boundaryReport.status, 200);
     assert.equal((await boundaryReport.json()).claimSupportScore, productMatchScore);
   }
+
+  process.env.GOOGLE_API_KEY = "google-test-placeholder";
+  const partialUrl = "https://images.example.test/partial.jpg";
+  searchResponse = { responses: [{ webDetection: {
+    fullMatchingImages: [{ url: "https://images.example.test/exact.jpg" }, { url: "javascript:alert(1)" }],
+    partialMatchingImages: [{ url: partialUrl, score: 0.86 }, { url: "https://images.example.test/unrelated.jpg" }],
+    visuallySimilarImages: [{ url: "https://stock.example.test/similar.jpg", score: 0.99 }],
+    pagesWithMatchingImages: [{ url: "https://stock.example.test/listing", partialMatchingImages: [{ url: partialUrl }] }],
+  } }, { error: { code: 13, message: "Private provider details" } }] };
+  const searchedResponse = await POST(upload([png("same.png"), png("same.png")]));
+  assert.equal(searchedResponse.status, 200);
+  const searched = await searchedResponse.json();
+  assert.equal(searched.claimSupportScore, 5);
+  assert.equal(searched.reverseImageSearch.status, "partial");
+  assert.equal(searched.reverseImageSearch.score, 5);
+  assert.deepEqual(searched.reverseImageSearch.photos.map(({ id, checked }) => [id, checked]), [["P1", true], ["P2", false]]);
+  assert.deepEqual(searched.reverseImageSearch.photos[0].matches.map(({ kind, flagged }) => [kind, flagged]), [
+    ["full", true], ["partial", true], ["partial", false], ["visually_similar", false],
+  ]);
+  assert.equal(searched.reverseImageSearch.photos[0].matches[1].sourceUrl, "https://stock.example.test/listing");
+  assert.doesNotMatch(JSON.stringify(searched), /google-test-placeholder|Private provider details|javascript:/);
+  const googleRequest = provider.mock.calls.find(({ arguments: [endpoint] }) => endpoint === "https://vision.googleapis.com/v1/images:annotate");
+  assert.equal(googleRequest.arguments[1].headers["x-goog-api-key"], "google-test-placeholder");
+  assert.deepEqual(JSON.parse(googleRequest.arguments[1].body).requests.map(({ features, image }) => [features[0].type, image.content]), [
+    ["WEB_DETECTION", image.toString("base64")], ["WEB_DETECTION", image.toString("base64")],
+  ]);
+
+  searchResponse = { responses: [{ webDetection: {} }, {}] };
+  const clean = await (await POST(upload([png(), png()]))).json();
+  assert.equal(clean.reverseImageSearch.status, "complete");
+  assert.equal(clean.reverseImageSearch.score, 100);
+  assert.equal(clean.claimSupportScore, 100);
+
+  searchResponse = { responses: [{}] };
+  const incomplete = await (await POST(upload([png(), png()]))).json();
+  assert.equal(incomplete.reverseImageSearch.status, "partial");
+  assert.equal(incomplete.reverseImageSearch.score, null);
+  assert.equal(incomplete.claimSupportScore, 100);
 });
 
 test("reports a missing key without returning a sample as a live result", async (t) => {

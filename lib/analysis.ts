@@ -1,5 +1,6 @@
 import { MAX_DESCRIPTION, MAX_PHOTO_BYTES, MAX_PHOTOS, damageTargets, damageTypes, matches } from "./contract.ts";
 import type { Report } from "./contract.ts";
+import { reverseImageSearch } from "./reverse-image-search.ts";
 
 const textList = { type: "array", items: { type: "string" } };
 const scoreSchema = { type: "integer", minimum: 0, maximum: 100 };
@@ -48,7 +49,8 @@ const schema = {
   },
 };
 
-type Photo = { id: string; url: string };
+type Photo = { id: string; format: string; content: string };
+type VisualReport = Omit<Report, "claimSupportScore" | "reverseImageSearch">;
 
 class RequestError extends Error {
   status: number;
@@ -110,7 +112,7 @@ async function readPhoto(file: File, index: number): Promise<Photo> {
   if (!format || format !== file.type) {
     throw new RequestError(415, "Upload JPEG or PNG photos.");
   }
-  return { id: `P${index + 1}`, url: `data:${format};base64,${bytes.toString("base64")}` };
+  return { id: `P${index + 1}`, format, content: bytes.toString("base64") };
 }
 
 function hasText(value: unknown): value is string {
@@ -125,9 +127,9 @@ function isScore(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
-function validateReport(raw: unknown, photos: Photo[]): Report {
+function validateReport(raw: unknown, photos: Photo[]): VisualReport {
   if (!raw || typeof raw !== "object") throw new Error("Missing report");
-  const report = raw as Omit<Report, "claimSupportScore">;
+  const report = raw as VisualReport;
   if (
     !hasText(report.summary) || !hasText(report.productMatchReason) || !hasText(report.damageReason) ||
     !matches.includes(report.productMatch) || !damageTypes.includes(report.damage) ||
@@ -146,15 +148,15 @@ function validateReport(raw: unknown, photos: Photo[]): Report {
   ) {
     throw new Error("Invalid report");
   }
-  return { ...report, claimSupportScore: Math.min(report.productMatchScore, report.productDamageScore) };
+  return report;
 }
 
-async function requestReport(description: string, photos: Photo[], apiKey: string): Promise<Report> {
+async function requestReport(description: string, photos: Photo[], apiKey: string): Promise<VisualReport> {
   const content = [
     { type: "input_text", text: `Claimed product: ${description}` },
-    ...photos.flatMap(({ id, url }) => [
+    ...photos.flatMap(({ id, format, content }) => [
       { type: "input_text", text: `Photo ID: ${id}` },
-      { type: "input_image", image_url: url, detail: "high" },
+      { type: "input_image", image_url: `data:${format};base64,${content}`, detail: "high" },
     ]),
   ];
   const model = process.env.OPENAI_MODEL?.trim() || "gpt-6.2-sol";
@@ -234,7 +236,15 @@ export async function analyzeUpload(request: Request): Promise<Response> {
     if (!apiKey) {
       throw new RequestError(503, "Live analysis is unavailable. The server needs an OpenAI API key.", "PROVIDER_KEY_MISSING");
     }
-    const report = await requestReport(description.trim(), photos, apiKey);
+    const [visual, search] = await Promise.all([
+      requestReport(description.trim(), photos, apiKey),
+      reverseImageSearch(photos),
+    ]);
+    const report: Report = {
+      ...visual,
+      reverseImageSearch: search,
+      claimSupportScore: Math.min(visual.productMatchScore, visual.productDamageScore, search.score ?? 100),
+    };
     return Response.json(report, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     let failure: RequestError;

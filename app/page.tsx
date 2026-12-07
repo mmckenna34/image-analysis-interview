@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties, FormEvent } from "react";
 import { MAX_DESCRIPTION, MAX_PHOTO_BYTES, MAX_PHOTOS } from "../lib/contract.ts";
-import type { PhotoReport, Report } from "../lib/contract.ts";
+import type { PhotoReport, Report, ReverseImageSearch } from "../lib/contract.ts";
 
 const matchLabels = {
   consistent: "Consistent",
@@ -26,37 +26,122 @@ async function loadSamplePhoto() {
   return [new File([await response.blob()], "sample-plate.jpg", { type: "image/jpeg" })];
 }
 
-function EvidenceList({ label, items }: { label: string; items: string[] }) {
-  if (!items.length) return null;
+function ArrowIcon() {
   return (
-    <div className="evidence-list">
-      <h4>{label}</h4>
-      <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 12h14m-7-7 7 7-7 7" />
+    </svg>
+  );
+}
+
+function ScoreRow({ label, score, explanation }: { label: string; score: number | null; explanation: string }) {
+  return (
+    <div className="score-row">
+      <dt className="score-label-col">{label}</dt>
+      <dd className="score-exp-col">{explanation}</dd>
+      <dd className="score-chip" style={score === null ? undefined : { "--score-position": `${score}%`, "--score-hue": score * 1.2 } as CSSProperties}>
+        <span className="chip-label">Score</span>
+        {score === null ? <span className="chip-value score-unavailable" aria-label="Unavailable">—</span> : <>
+          <span className="chip-value">{score}<span className="score-max">/100</span></span>
+          <span className="score-scale" aria-hidden="true"><span /></span>
+        </>}
+      </dd>
     </div>
   );
 }
 
-function PhotoEvidence({ photo, preview, number }: { photo: PhotoReport; preview?: string; number: number }) {
+const webMatchLabels = { full: "Full match", partial: "Partial match", visually_similar: "Visually similar" };
+
+function WebSearchEvidence({ search }: { search: ReverseImageSearch }) {
+  const photos = search.photos.filter(({ checked, matches }) => !checked || matches.length);
+  if (search.status === "unavailable" || !photos.length) return null;
+
   return (
-    <article className="photo-report" id={`evidence-${photo.id}`} tabIndex={-1}>
-      <h3>Photo {number}</h3>
-      {preview && <img src={preview} alt={`Uploaded photo ${number}`} />}
-      <div className="photo-details">
-        <p>{photo.observation}</p>
-        <EvidenceList label="Matching features" items={photo.matchingFeatures} />
-        <EvidenceList label="Conflicting features" items={photo.conflictingFeatures} />
-        {photo.damageFindings.length > 0 && <div className="evidence-list">
-          <h4>Visible damage</h4>
-          <ul>{photo.damageFindings.map(({ target, location, observation }, index) => (
-            <li key={index}>
-              <strong>{target === "product" ? "Product" : "Packaging"} · {location}</strong>
-              <span>{observation}</span>
-            </li>
-          ))}</ul>
-        </div>}
-        <EvidenceList label="Limitations" items={photo.limitations} />
+    <section className="panel-box" aria-labelledby="web-evidence-title">
+      <h3 id="web-evidence-title">Reverse image search evidence</h3>
+      <ul className="panel-list">
+        {photos.map(({ id, checked, matches }) => (
+          <li key={id}>
+            <strong>Photo {id.slice(1)}</strong> · {checked ? `${matches.length} web results` : "Search unavailable"}
+            {matches.length > 0 && <ul className="web-matches">
+              {matches.toSorted((first, second) => Number(second.flagged) - Number(first.flagged) || second.confidence - first.confidence)
+                .slice(0, 3).map((match, index) => (
+                  <li key={`${match.kind}-${match.imageUrl}-${index}`}>
+                    <a href={match.sourceUrl} target="_blank" rel="noreferrer">{webMatchLabels[match.kind]}</a>
+                    {match.flagged && " · Flagged for review"}
+                  </li>
+                ))}
+            </ul>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function PhotoEvidence({ photo, number, total }: { photo: PhotoReport; number: number; total: number }) {
+  return (
+    <article className="photo-evidence" id={`evidence-${photo.id}`} tabIndex={-1} aria-label={`Evidence for photo ${number}`}>
+      {total > 1 && <h3 className="section-label">Photo {number} of {total}</h3>}
+      <div className="panels-grid">
+        <div className="panel-box">
+          <h4>Evidence</h4>
+          <ul className="panel-list">
+            <li>{photo.observation}</li>
+            {photo.matchingFeatures.map((feature, index) => <li key={`match-${index}`}><strong>Match</strong> · {feature}</li>)}
+            {photo.conflictingFeatures.map((feature, index) => <li key={`conflict-${index}`}><strong>Conflict</strong> · {feature}</li>)}
+            {photo.damageFindings.map(({ target, location, observation }, index) => (
+              <li key={`damage-${index}`}><strong>{target === "product" ? "Product" : "Packaging"} · {location}</strong> · {observation}</li>
+            ))}
+          </ul>
+        </div>
+        <div className="panel-box">
+          <h4>Limitations</h4>
+          {photo.limitations.length ? <ul className="panel-list">
+            {photo.limitations.map((limitation, index) => <li key={index}>{limitation}</li>)}
+          </ul> : <p>No limitations noted for this view.</p>}
+        </div>
       </div>
     </article>
+  );
+}
+
+const jsonToken = /("(?:\\.|[^"\\])*"(?=\s*:))|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([{}\[\],:]|true|false|null)|(\s+)/g;
+
+function JsonResponse({ report }: { report: Report }) {
+  const json = JSON.stringify(report, null, 2);
+  const [copyStatus, setCopyStatus] = useState("");
+
+  return (
+    <details className="response-json">
+      <summary className="api-toggle-row">
+        <span>View API response (JSON)</span>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </summary>
+      <div className="api-response-panel">
+        <pre className="api-code">{Array.from(json.matchAll(jsonToken), ([token, key, string, number, punctuation], index) => (
+          <span key={index} className={key ? "k" : string ? "s" : number ? "n" : punctuation ? "p" : undefined}>{token}</span>
+        ))}</pre>
+        <div className="api-copy">
+          <button className="copy-btn" type="button" aria-label="Copy JSON" title="Copy JSON" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(json);
+              setCopyStatus("Copied");
+            } catch {
+              setCopyStatus("Copy unavailable");
+            }
+          }}>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+          </button>
+          <span className="copy-status" role="status">{copyStatus}</span>
+        </div>
+      </div>
+    </details>
   );
 }
 
@@ -65,9 +150,9 @@ export default function ReviewPage() {
   const [previews, setPreviews] = useState<string[]>([]);
   const [description, setDescription] = useState("");
   const [report, setReport] = useState<Report | null>(null);
-  const [activePhoto, setActivePhoto] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const urls = files.map((file) => URL.createObjectURL(file));
@@ -86,7 +171,6 @@ export default function ReviewPage() {
       return;
     }
     setFiles(incoming);
-    setActivePhoto(0);
     setReport(null);
     setError("");
   }
@@ -107,7 +191,6 @@ export default function ReviewPage() {
       if (photos !== files) {
         setDescription(claim);
         setFiles(photos);
-        setActivePhoto(0);
       }
       const form = new FormData();
       form.set("description", claim);
@@ -131,106 +214,121 @@ export default function ReviewPage() {
 
   return (
     <>
-      <header className="top"><div className="shell brand"><span className="mark" aria-hidden="true">◈</span> Claim Photo Review</div></header>
-      <main className="shell">
-        <h1>Review claim photos</h1>
-        <p className="intro">Compare a claimed product with the photos and document visible damage.</p>
-        <div className="workspace">
-          <form className="panel upload" onSubmit={submit}>
-            <h2>Claim evidence</h2>
-            <label htmlFor="description">Product description</label>
-            <textarea id="description" required maxLength={MAX_DESCRIPTION} rows={3} disabled={busy}
-              value={description} placeholder="e.g. Blue ceramic mug with a curved handle"
-              onChange={(event) => { setDescription(event.target.value); setReport(null); }} />
-            <div className="drop" onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
+      <header id="top">
+        <a className="wordmark" href="#top">Claim Photo Review</a>
+      </header>
+      <main>
+        <section className="hero">
+          <h1 className="hero-title">
+            <span className="line1">Review claim</span>
+            <span className="line2">photos</span>
+          </h1>
+          <p className="hero-lead">Compare a claimed product with the photos and document visible damage.</p>
+          <button className="pill-btn" type="button" disabled={busy || files.length > 0 || Boolean(description)}
+            onClick={() => void analyze(sampleDescription, loadSamplePhoto())}>
+            Analyze a sample photo <ArrowIcon />
+          </button>
+        </section>
+
+        <form onSubmit={submit}>
+          <section className="card upload-card" aria-labelledby="upload-title"
+            onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
               event.preventDefault();
               selectPhotos(Array.from(event.dataTransfer.files));
             }}>
-              <label htmlFor="photos">Choose photos or drag them here</label>
-              <p id="upload-help">JPEG or PNG · Up to 3 photos · 4 MB total</p>
-              <input id="photos" type="file" accept="image/jpeg,image/png" multiple disabled={busy}
-                aria-describedby="upload-help" onChange={(event) => {
-                  selectPhotos(Array.from(event.currentTarget.files ?? []));
-                  event.currentTarget.value = "";
-                }} />
+            <h2 id="upload-title" className="card-title">Upload photos</h2>
+            <p id="upload-help" className="upload-hint">Up to 3 photos, 4 MB total (JPEG or PNG)</p>
+            <input ref={fileInput} id="photos" type="file" accept="image/jpeg,image/png" multiple hidden disabled={busy}
+              aria-label="Choose claim photos" aria-describedby="upload-help" onChange={(event) => {
+                selectPhotos(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = "";
+              }} />
+            <div className="upload-action-row">
+              <span className="upload-or">Drag and drop photos or</span>
+              <button className="browse-trigger" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M9 3v18" />
+                </svg>
+                Browse files
+              </button>
             </div>
-            {files.length > 0 && <div className="thumbs" aria-label="Uploaded photos">
+            {!report && files.length > 0 && (
+              <div className="photo-grid upload-previews" aria-label="Selected photos">
+                {files.map((file, index) => (
+                  <figure className="photo-cell" key={index}>
+                    {previews[index] && <div className="photo-frame"><img src={previews[index]} alt="" /></div>}
+                    <figcaption className="photo-caption">Photo {index + 1} · {file.name}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="card description-card" aria-labelledby="description-title">
+            <div className="desc-header">
+              <h2 id="description-title" className="card-title"><label htmlFor="description">Product description</label></h2>
+              <span id="description-range" className="desc-range">{description.length}/{MAX_DESCRIPTION}</span>
+            </div>
+            <textarea id="description" className="desc-textarea" required maxLength={MAX_DESCRIPTION} disabled={busy}
+              aria-describedby="description-range" value={description} placeholder="Exact product name, style, and any relevant identifiers"
+              onChange={(event) => { setDescription(event.target.value); setReport(null); }} />
+          </section>
+
+          <div className="analysis-divider-wrap">
+            <button className="dark-pill-btn" type="submit" disabled={busy || !files.length || !description.trim()}>
+              {busy ? "Analyzing photos…" : "Analyze photos"} <ArrowIcon />
+            </button>
+          </div>
+          {error && <p className="error" role="alert">{error}</p>}
+        </form>
+
+        <section className="report-section" aria-labelledby="report-title" aria-busy={busy}>
+          <h2 id="report-title" className="section-label">Evidence report</h2>
+          {!report && <p className="empty" role="status">{busy ? "Reviewing product match and visible damage…" : "Analyze photos to see the evidence report here."}</p>}
+          {report && <>
+            <p className="report-summary">{report.summary}</p>
+            <dl className="score-rows">
+              <ScoreRow label="Product match" score={report.productMatchScore}
+                explanation={`${matchLabels[report.productMatch]} · ${report.productMatchReason}`} />
+              <ScoreRow label="Visible product damage" score={report.productDamageScore}
+                explanation={`${damageLabels[report.damage]} · ${report.damageReason}`} />
+              <ScoreRow label="Reverse image search" score={report.reverseImageSearch.score}
+                explanation={report.reverseImageSearch.explanation} />
+              <ScoreRow label="Claim photo support" score={report.claimSupportScore}
+                explanation={report.reverseImageSearch.score === null
+                  ? "The lower of product match and visible damage. Reverse image search could not provide a score."
+                  : "The lowest of product match, visible product damage, and reverse image search. Flagged web matches can lower this score."} />
+            </dl>
+
+            <div className="photo-grid" aria-label="Claim photo thumbnails">
               {files.map((file, index) => (
-                <button type="button" key={index} aria-pressed={report ? undefined : activePhoto === index}
-                  aria-label={`Show photo ${index + 1}: ${file.name}`} onClick={() => {
-                    if (report) {
-                      document.getElementById(`evidence-P${index + 1}`)?.focus();
-                    } else {
-                      setActivePhoto(index);
-                    }
-                  }}>
-                  {previews[index] && <img src={previews[index]} alt="" />}
-                  <span>Photo {index + 1}</span>
+                <button className="photo-cell photo-thumbnail" type="button" key={index}
+                  aria-label={`Show evidence for photo ${index + 1}: ${file.name}`}
+                  onClick={() => document.getElementById(`evidence-P${index + 1}`)?.focus()}>
+                  {previews[index] && <div className="photo-frame"><img src={previews[index]} alt="" /></div>}
+                  <span className="photo-caption">Claim photo {index + 1} of {files.length}</span>
                 </button>
               ))}
-            </div>}
-            <button className="primary" type="submit" disabled={busy || !files.length || !description.trim()}>
-              {busy ? "Analyzing photos…" : "Analyze photos"}
-            </button>
-            <button className="sample" type="button" disabled={busy || files.length > 0 || Boolean(description)}
-              onClick={() => void analyze(sampleDescription, loadSamplePhoto())}>
-              Analyze a sample photo
-            </button>
-            {error && <p className="error" role="alert">{error}</p>}
-          </form>
-          <section className="panel report" aria-labelledby="report-title" aria-busy={busy}>
-            <h2 id="report-title">Evidence report</h2>
-            {!report && <p className="empty" role="status">{busy ? "Reviewing product match and visible damage…" : "Analyze photos to see the evidence report here."}</p>}
-            {report && <>
-              <p className="summary">{report.summary}</p>
-              <dl className="findings">
-                <div>
-                  <dt>Product match</dt>
-                  <dd>
-                    <strong className="score">{report.productMatchScore}/100</strong>
-                    <strong>{matchLabels[report.productMatch]}</strong>
-                    <p>{report.productMatchReason}</p>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Visible product damage</dt>
-                  <dd>
-                    <strong className="score">{report.productDamageScore}/100</strong>
-                    <strong>{damageLabels[report.damage]}</strong>
-                    <p>{report.damageReason}</p>
-                  </dd>
-                </div>
-                <div className="claim-support">
-                  <dt>Claim photo support</dt>
-                  <dd>
-                    <strong className="score">{report.claimSupportScore}/100</strong>
-                    <p>How strongly the photos show both the claimed product and damage to it. Uses the lower of the two scores above.</p>
-                  </dd>
-                </div>
-              </dl>
-              <div className="photo-reports">
-                {files.map((_, index) => {
-                  const photo = report.photos.find(({ id }) => id === `P${index + 1}`);
-                  return photo && <PhotoEvidence key={photo.id} photo={photo} preview={previews[index]} number={index + 1} />;
-                })}
-              </div>
-              {report.suggestedPhotos.length > 0 && <section className="suggested">
-                <h3>Suggested follow-up photos</h3>
-                <ul>{report.suggestedPhotos.map((photo, index) => <li key={index}>{photo}</li>)}</ul>
-              </section>}
-              <details className="response-json">
-                <summary>View API response (JSON)</summary>
-                <pre>{JSON.stringify(report, null, 2)}</pre>
-              </details>
-              <p className="note">AI-generated observations for human review.</p>
-            </>}
-            {!report && previews[activePhoto] && <figure className="evidence">
-              <img src={previews[activePhoto]} alt={`Uploaded photo ${activePhoto + 1}`} />
-              <figcaption><strong>Photo {activePhoto + 1}</strong></figcaption>
-            </figure>}
-          </section>
-        </div>
+            </div>
+            {files.map((_, index) => {
+              const photo = report.photos.find(({ id }) => id === `P${index + 1}`);
+              return photo && <PhotoEvidence key={photo.id} photo={photo} number={index + 1} total={files.length} />;
+            })}
+            <WebSearchEvidence search={report.reverseImageSearch} />
+            {report.suggestedPhotos.length > 0 && <section className="panel-box" aria-labelledby="follow-up-title">
+              <h3 id="follow-up-title">Suggested follow-up photos</h3>
+              <ul className="panel-list">
+                {report.suggestedPhotos.map((photo, index) => <li key={index}>{photo}</li>)}
+              </ul>
+            </section>}
+            <JsonResponse report={report} />
+          </>}
+        </section>
       </main>
+      <footer>
+        <p className="footer-left">AI-generated observations for human review.</p>
+      </footer>
     </>
   );
 }
